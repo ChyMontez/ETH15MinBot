@@ -13,11 +13,11 @@ from datetime import datetime, timezone
 import requests
 
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
-COINBASE = "https://api.exchange.coinbase.com/products/ETH-USD/candles"
+COINBASE = "https://api.exchange.coinbase.com/products/{}/candles"
 LOG = "paper_log.csv"
 MIN_EDGE = 0.05   # required gap between our probability and price + fee
 FIELDS = ["ticker", "time", "p_yes", "yes_ask", "no_ask", "call", "cost",
-          "result", "pnl"]
+          "result", "pnl", "btc_move"]
 
 
 def get(url, **params):
@@ -46,9 +46,9 @@ def fee(price):
     return math.ceil(7 * price * (1 - price) - 1e-9) / 100
 
 
-def candles():
+def candles(product="ETH-USD"):
     # Rows are [time, low, high, open, close, volume], newest first.
-    return sorted(get(COINBASE, granularity=60))
+    return sorted(get(COINBASE.format(product), granularity=60))
 
 
 def prob_yes(rows, open_ts, minutes_left):
@@ -65,6 +65,19 @@ def prob_yes(rows, open_ts, minutes_left):
         return None
     z = math.log(now / ref) / (vol * math.sqrt(max(minutes_left - 2 / 3, 0.1)))
     return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+
+def btc_move(open_ts):
+    """BTC % change since the window began. Recorded only, not used in calls."""
+    try:
+        rows = candles("BTC-USD")
+        before = [r for r in rows if r[0] == int(open_ts) - 60]
+        if not before:
+            return ""
+        ref = sum(before[0][1:5]) / 4
+        return round((rows[-1][4] / ref - 1) * 100, 4)
+    except requests.RequestException:
+        return ""
 
 
 def load():
@@ -103,7 +116,8 @@ def make_call(log):
         log.append(dict(ticker=m["ticker"],
                         time=datetime.now(timezone.utc).isoformat(),
                         p_yes=round(p, 3), yes_ask=yes, no_ask=no, call=call,
-                        cost=round(cost, 2), result="", pnl=""))
+                        cost=round(cost, 2), result="", pnl="",
+                        btc_move=btc_move(ts(m["open_time"]))))
         save(log)
         text = (f"{m['ticker']}: {call} (paper)  model={p:.0%}  "
                 f"yes={yes:.2f} no={no:.2f}")
